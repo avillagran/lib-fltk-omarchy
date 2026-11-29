@@ -604,7 +604,7 @@ void Sidebar::draw() {
       spinner(mx(x() + kIconAxis - kIcon / 2, kIcon) + kIcon / 2, sy + kRowH / 2, kIcon / 2, fg, under);
     else
       icon::draw(ic, mx(x() + kIconAxis - kIcon / 2, kIcon), sy + (kRowH - kIcon) / 2, kIcon,
-                 row.icon == "star" ? t.accent() : fg);
+                 row.tinted ? row.icon_color : row.icon == "star" ? t.accent() : fg);
     if (!labels)
       return;
     int lx = x() + kLabelX;

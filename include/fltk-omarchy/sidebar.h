@@ -56,6 +56,8 @@ struct SidebarRow {
   bool ejectable = false; ///< shows an eject button (calls on_eject)
   bool footer = false;    ///< kept at the bottom (Files: the trash)
   bool busy = false;      ///< a spinner while work for the row runs
+  bool tinted = false;    ///< draws the icon in icon_color (a user's own color)
+  Rgb icon_color;
   int section = 0;        ///< filled in by add_row
 
   SidebarRow() = default;
