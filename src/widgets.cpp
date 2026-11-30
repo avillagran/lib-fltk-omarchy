@@ -563,6 +563,8 @@ void Rule::draw() { paint::fill(x(), y(), w(), h(), theme().hairline()); }
 
 // --- SplitPane ------------------------------------------------------------------
 
+SplitPane::~SplitPane() { anim::cancel_frame(this); }
+
 SplitPane::SplitPane(int x, int y, int w, int h, Orientation o) : Fl_Group(x, y, w, h), o_(o) {
   box(FL_NO_BOX);
   split_ = (o == Horizontal ? w : h) / 3;

@@ -41,6 +41,7 @@ ToolBar::ToolBar(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {
 }
 
 ToolBar::~ToolBar() {
+  anim::cancel_frame(this);
   Fl::remove_timeout(rest, this);
   Fl::remove_timeout(hover_open, this);
   Fl::remove_timeout(hover_close, this);

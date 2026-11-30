@@ -730,3 +730,28 @@ TEST(display_folio_icons_and_folder_draw_ink) {
         fo_test::near(fo_test::pixel(&win, 105, 60), theme().accent(), 40));
   icon::set_style(icon::Style::Files);
 }
+
+// A frame callback whose owner is deleted before the frame (a sidebar closed
+// mid-animation) must never run: it would touch freed memory.
+TEST(display_cancelled_frame_calls_do_not_run) {
+  if (!fo_test::have_display())
+    return;
+  static int ran_a = 0, ran_b = 0;
+  int a = 0, b = 0;
+  ran_a = ran_b = 0;
+  anim::request_frame([](void *) { ++ran_a; }, &a);
+  anim::request_frame([](void *) { ++ran_b; }, &b);
+  anim::cancel_frame(&a);
+  fo_test::settle(0.1);
+  CHECK_EQ(ran_a, 0);
+  CHECK_EQ(ran_b, 1);
+  // Cancelled from inside the same frame, by an earlier call.
+  static void *victim = nullptr;
+  ran_a = ran_b = 0;
+  victim = &b;
+  anim::request_frame([](void *) { ++ran_a; anim::cancel_frame(victim); }, &a);
+  anim::request_frame([](void *) { ++ran_b; }, &b);
+  fo_test::settle(0.1);
+  CHECK_EQ(ran_a, 1);
+  CHECK_EQ(ran_b, 0);
+}

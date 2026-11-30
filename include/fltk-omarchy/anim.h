@@ -81,6 +81,9 @@ void set_refresh_hz(double hz);
 void request_frame(Fl_Widget *w);
 /// Runs `fn(data)` on the next frame (once).
 void request_frame(void (*fn)(void *), void *data);
+/// Drops every pending `request_frame(fn, data)` for `data`, including the
+/// ones of the frame running now. Owners call it when they are deleted.
+void cancel_frame(void *data);
 /// True while any frame is pending.
 bool busy();
 

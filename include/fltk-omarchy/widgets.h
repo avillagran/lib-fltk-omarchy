@@ -189,6 +189,7 @@ class SplitPane : public Fl_Group {
 public:
   enum Orientation { Horizontal, Vertical };
   SplitPane(int x, int y, int w, int h, Orientation o = Horizontal);
+  ~SplitPane() override;
   /// The first pane's size in pixels.
   int split() const { return split_; }
   void set_split(int px, bool animate = false);

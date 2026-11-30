@@ -3,6 +3,7 @@
 #include "fltk-omarchy/hyprland.h"
 #include "fltk-omarchy/platform.h"
 
+#include <algorithm>
 #include <FL/Fl.H>
 #include <FL/Fl_Widget.H>
 
@@ -183,6 +184,7 @@ namespace {
 struct Frames {
   std::vector<std::unique_ptr<Fl_Widget_Tracker>> widgets;
   std::vector<std::pair<void (*)(void *), void *>> calls;
+  std::vector<std::pair<void (*)(void *), void *>> running; // this frame's calls
   bool armed = false;
 };
 Frames &frames() {
@@ -194,11 +196,16 @@ void tick(void *) {
   Frames &f = frames();
   f.armed = false;
   auto widgets = std::move(f.widgets);
-  auto calls = std::move(f.calls);
+  f.running = std::move(f.calls);
   f.widgets.clear();
   f.calls.clear();
-  for (auto &c : calls)
-    c.first(c.second);
+  // Indexed: a call may delete another owner, which cancels its calls here.
+  for (size_t k = 0; k < f.running.size(); ++k) {
+    auto c = f.running[k];
+    if (c.first)
+      c.first(c.second);
+  }
+  f.running.clear();
   for (auto &t : widgets)
     if (!t->deleted())
       t->widget()->redraw();
@@ -228,6 +235,15 @@ void request_frame(Fl_Widget *w) {
 void request_frame(void (*fn)(void *), void *data) {
   frames().calls.emplace_back(fn, data);
   arm();
+}
+
+void cancel_frame(void *data) {
+  Frames &f = frames();
+  f.calls.erase(std::remove_if(f.calls.begin(), f.calls.end(), [data](const auto &c) { return c.second == data; }),
+                f.calls.end());
+  for (auto &c : f.running)
+    if (c.second == data)
+      c.first = nullptr;
 }
 
 bool busy() { return frames().armed; }

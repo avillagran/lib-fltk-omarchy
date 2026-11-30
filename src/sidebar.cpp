@@ -38,6 +38,7 @@ Sidebar::Sidebar(int x, int y, int w, int h) : Fl_Widget(x, y, w, h) {
 }
 
 Sidebar::~Sidebar() {
+  anim::cancel_frame(this);
   Fl::remove_timeout(open_timer, this);
   Fl::remove_timeout(close_timer, this);
   Fl::remove_timeout(spin_timer, this);
