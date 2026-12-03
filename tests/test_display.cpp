@@ -14,6 +14,7 @@
 #include "fltk-omarchy/icons.h"
 #include "fltk-omarchy/paint.h"
 #include "fltk-omarchy/menu.h"
+#include "fltk-omarchy/scroll.h"
 #include "fltk-omarchy/shell.h"
 #include "fltk-omarchy/theme.h"
 #include "fltk-omarchy/widgets.h"
@@ -96,6 +97,43 @@ TEST(display_textfield_minimal_update_erases_old_text) {
     send_key(field, FL_BackSpace);
   fo_test::settle();
   CHECK(bright_pixels(&win, start + kept + 6, field->y() + 8, full - kept - 6, field->h() - 16, text) > 20);
+  win.hide();
+  anim::set_enabled(-1);
+}
+
+TEST(display_scroll_area_preserves_textfield_on_minimal_update) {
+  if (!fo_test::have_display())
+    return;
+  anim::set_enabled(0);
+  Window win(440, 100);
+  auto *area = new ScrollArea(0, 0, 440, 100);
+  auto *content = new Fl_Group(0, 0, 440, 100);
+  content->box(FL_NO_BOX);
+  auto *field = new TextField(20, 20, 380, 38);
+  content->end();
+  area->end();
+  win.end();
+  fo_test::show(&win);
+  field->take_focus();
+  field->value("WWWWW.md");
+  field->insert_position(5);
+  win.redraw();
+  fo_test::settle();
+  Rgb text = theme().bright_foreground(), accent = theme().accent();
+  fl_font(field->textfont(), field->textsize());
+  int start = field->x() + 12;
+  int prefix = int(fl_width("WWWW"));
+  CHECK(bright_pixels(&win, start, field->y() + 8, prefix, field->h() - 16, text) > 20);
+  CHECK(fo_test::near(fo_test::pixel(&win, field->x() + 50, field->y()), accent, 40));
+
+  // Typing triggers Fl_Input_::minimal_update (FL_DAMAGE_EXPOSE on the field,
+  // FL_DAMAGE_CHILD on ScrollArea). ScrollArea must not wipe the field's frame
+  // or the untouched leading text.
+  send_key(field, 's', "s");
+  fo_test::settle();
+  CHECK_STR(field->value(), "WWWWWs.md");
+  CHECK(bright_pixels(&win, start, field->y() + 8, prefix, field->h() - 16, text) > 20);
+  CHECK(fo_test::near(fo_test::pixel(&win, field->x() + 50, field->y()), accent, 40));
   win.hide();
   anim::set_enabled(-1);
 }

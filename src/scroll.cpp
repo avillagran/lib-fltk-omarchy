@@ -366,8 +366,19 @@ void ScrollArea::draw() {
   place_bars();
   place_content();
   fl_push_clip(x(), y(), w(), h());
-  paint::fill(x(), y(), w(), h(), theme().background());
-  draw_children();
+  if (damage() & ~FL_DAMAGE_CHILD) {
+    paint::fill(x(), y(), w(), h(), theme().background());
+    draw_children();
+  } else {
+    for (int i = 0; i < children(); ++i) {
+      Fl_Widget *c = child(i);
+      if (!c->visible() || !c->damage())
+        continue;
+      if (c->box() == FL_NO_BOX && (c->damage() & ~FL_DAMAGE_CHILD))
+        paint::fill(c->x(), c->y(), c->w(), c->h(), theme().background());
+      update_child(*c);
+    }
+  }
   draw_over_content();
   if (axes_ & Vertical)
     bar_.draw(this, pos_, max, h());
