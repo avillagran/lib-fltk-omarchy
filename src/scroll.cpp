@@ -69,9 +69,10 @@ bool Scroller::passes(double delta, double max) const {
 
 // --- ScrollBar ------------------------------------------------------------
 
-void ScrollBar::poke(Fl_Widget *owner) {
+void ScrollBar::poke(Fl_Widget *owner, bool immediate) {
   last_ = anim::now_ms();
-  owner->redraw();
+  if (immediate)
+    owner->redraw();
 }
 
 bool ScrollBar::thumb(double pos, double max, double view, int &ty, int &th) const {

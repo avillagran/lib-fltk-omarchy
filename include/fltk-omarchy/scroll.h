@@ -52,7 +52,7 @@ public:
   /// (horizontal) of the owner (x, y, w, h).
   void place(int x, int y, int w, int h) { x_ = x, y_ = y, w_ = w, h_ = h; }
   /// Marks scrolling activity (shows the bar).
-  void poke(Fl_Widget *owner);
+  void poke(Fl_Widget *owner, bool immediate = true);
   void draw(Fl_Widget *owner, double pos, double max, double view);
   /// Mouse handling. Returns true when it used the event; while dragging
   /// sets `pos` to the new position.

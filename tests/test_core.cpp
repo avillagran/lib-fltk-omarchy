@@ -452,6 +452,13 @@ void watch_case(platform::FileWatch::Backend backend) {
   int before = fired;
   fo_test::pump_until(done, 0.3);
   CHECK_EQ(fired, before);
+  // Setting the same paths again is no change either (a callback that
+  // re-arms its own watch must not wake itself up).
+  w.set_paths({dir, file});
+  fo_test::pump_until(done, 0.3);
+  CHECK_EQ(fired, before);
+  fo_test::write_file(dir + "/later.txt", "x");
+  CHECK(fo_test::pump_until(done, 3)); // and it still watches
 }
 } // namespace
 

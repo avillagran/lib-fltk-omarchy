@@ -309,8 +309,16 @@ std::vector<int> Collection::selection() const {
 
 int Collection::selection_count() const { return int(std::count(sel_.begin(), sel_.end(), char(1))); }
 
+void Collection::request_redraw() {
+  const double dt = anim::now_ms() - last_draw_ms_;
+  if (anim::enabled() && dt > 0.0 && dt < (1000.0 / anim::refresh_hz()) - 0.5)
+    anim::request_frame(this);
+  else
+    redraw();
+}
+
 void Collection::changed() {
-  redraw();
+  request_redraw();
   if (selchange_)
     selchange_();
 }
@@ -358,7 +366,7 @@ void Collection::ensure_visible(int index, bool animate) {
       scroller_.scroll_to(to, max);
     else
       scroller_.jump(std::min(std::max(to, 0.0), max));
-    redraw();
+    request_redraw();
   }
 }
 
@@ -679,8 +687,8 @@ int Collection::handle(int event) {
     if (scroller_.passes(d, max))
       return 1;
     scroller_.wheel(d, max);
-    bar_.poke(this);
-    redraw();
+    bar_.poke(this, false);
+    request_redraw();
     return 1;
   }
   case FL_KEYBOARD:
@@ -718,6 +726,7 @@ int Collection::handle(int event) {
 // --- Drawing ------------------------------------------------------------------
 
 void Collection::draw() {
+  last_draw_ms_ = anim::now_ms();
   const Theme &t = theme();
   double max = max_offset();
   pos_ = scroller_.position(max);

@@ -301,9 +301,21 @@ void FileWatch::set_paths(const std::vector<std::string> &paths) {
 void FileWatch::on_fd(int fd, void *data) {
   auto *self = static_cast<FileWatch *>(data);
 #if defined(FO_HAVE_INOTIFY)
-  char buf[4096];
-  while (::read(fd, buf, sizeof buf) > 0) {
+  // Setting the paths again (every callback that re-arms does) removes the
+  // old watches, and each removal queues IN_IGNORED. That is no change:
+  // taking it for one would call back, re-arm and wake up forever.
+  alignas(struct inotify_event) char buf[4096];
+  bool changed = false;
+  ssize_t n;
+  while ((n = ::read(fd, buf, sizeof buf)) > 0) {
+    for (ssize_t off = 0; off < n;) {
+      const auto *ev = reinterpret_cast<const struct inotify_event *>(buf + off);
+      changed = changed || (ev->mask & ~uint32_t(IN_IGNORED)) != 0;
+      off += ssize_t(sizeof(struct inotify_event) + ev->len);
+    }
   }
+  if (!changed)
+    return;
 #elif defined(FO_HAVE_KQUEUE)
   struct kevent evs[16];
   struct timespec zero = {0, 0};

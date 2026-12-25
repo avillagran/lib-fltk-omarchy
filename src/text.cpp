@@ -3,13 +3,35 @@
 #include "fltk-omarchy/theme.h"
 
 #include <FL/Fl.H>
+#include <FL/Fl_Graphics_Driver.H>
 #include <FL/fl_draw.H>
 #include <FL/fl_utf8.h>
 
+#include <cmath>
+#include <cstdint>
+#include <list>
 #include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if defined(FO_HAVE_FONTCONFIG)
 #include <fontconfig/fontconfig.h>
+#endif
+
+#if defined(FO_HAVE_PANGOCAIRO) && defined(FO_HAVE_CAIRO) && FLTK_USE_CAIRO
+#include <FL/platform.H>
+#ifdef None
+#undef None
+#endif
+#include <cairo.h>
+#include <pango/pangocairo.h>
+#define FO_TEXT_CAIRO 1
+#if FLTK_USE_WAYLAND
+struct wl_display;
+FL_EXPORT struct wl_display *fl_wl_display();
+FL_EXPORT cairo_t *fl_wl_gc();
+#endif
 #endif
 
 namespace fo {
@@ -56,6 +78,10 @@ std::string ui_family(bool &nerd) {
   return "monospace";
 }
 
+namespace {
+uint64_t g_font_gen = 1;
+} // namespace
+
 void apply_fonts(const std::string &family) {
   // Fl::set_font keeps the pointer: keep the strings alive for good.
   static std::string names[12];
@@ -64,13 +90,17 @@ void apply_fonts(const std::string &family) {
   const Fl_Font faces[12] = {FL_HELVETICA, FL_HELVETICA_BOLD, FL_HELVETICA_ITALIC, FL_HELVETICA_BOLD_ITALIC,
                              FL_COURIER, FL_COURIER_BOLD, FL_COURIER_ITALIC, FL_COURIER_BOLD_ITALIC,
                              FL_TIMES, FL_TIMES_BOLD, FL_TIMES_ITALIC, FL_TIMES_BOLD_ITALIC};
+  bool changed = false;
   for (int i = 0; i < 12; ++i) {
     std::string n = family + suffix[i];
     if (names[i] == n)
       continue;
     names[i] = n;
     Fl::set_font(faces[i], names[i].c_str());
+    changed = true;
   }
+  if (changed)
+    ++g_font_gen;
   FL_NORMAL_SIZE = size::BODY;
 }
 
@@ -253,7 +283,330 @@ std::string upper(const std::string &s) {
   return out;
 }
 
+#ifdef FO_TEXT_CAIRO
+namespace {
+
+// The context a window is being drawn with. Only valid inside draw(): the
+// window it belongs to may be gone afterwards. Another surface (a drag
+// image) has its own driver, and goes through fl_draw().
+cairo_t *text_cr() {
+  if (!fl_graphics_driver || fl_graphics_driver != &Fl_Graphics_Driver::default_driver())
+    return nullptr;
+#if FLTK_USE_WAYLAND
+  if (fl_wl_display())
+    return fl_wl_gc();
+#endif
+#if FLTK_USE_X11
+  if (fl_x11_display())
+    return fl_cairo_gc();
+#endif
+  return nullptr;
+}
+
+struct FontMetrics {
+  PangoFontDescription *desc = nullptr;
+  int height = 0;
+  int descent = 0;
+  double rise = 0; // baseline to the top of the line, not rounded
+  ~FontMetrics() {
+    if (desc)
+      pango_font_description_free(desc);
+  }
+  FontMetrics() = default;
+  FontMetrics(const FontMetrics &) = delete;
+  FontMetrics &operator=(const FontMetrics &) = delete;
+  FontMetrics(FontMetrics &&o) noexcept : desc(o.desc), height(o.height), descent(o.descent), rise(o.rise) { o.desc = nullptr; }
+  FontMetrics &operator=(FontMetrics &&o) noexcept {
+    if (this != &o) {
+      if (desc)
+        pango_font_description_free(desc);
+      desc = o.desc;
+      height = o.height;
+      descent = o.descent;
+      rise = o.rise;
+      o.desc = nullptr;
+    }
+    return *this;
+  }
+};
+
+struct GlyphRun {
+  cairo_scaled_font_t *sf = nullptr;
+  std::vector<cairo_glyph_t> glyphs;
+  ~GlyphRun() {
+    if (sf)
+      cairo_scaled_font_destroy(sf);
+  }
+  GlyphRun() = default;
+  GlyphRun(const GlyphRun &) = delete;
+  GlyphRun &operator=(const GlyphRun &) = delete;
+  GlyphRun(GlyphRun &&o) noexcept : sf(o.sf), glyphs(std::move(o.glyphs)) { o.sf = nullptr; }
+  GlyphRun &operator=(GlyphRun &&o) noexcept {
+    if (this != &o) {
+      if (sf)
+        cairo_scaled_font_destroy(sf);
+      sf = o.sf;
+      glyphs = std::move(o.glyphs);
+      o.sf = nullptr;
+    }
+    return *this;
+  }
+};
+
+struct ShapeKey {
+  Fl_Font font;
+  int sz;
+  std::string text;
+  bool operator==(const ShapeKey &o) const { return font == o.font && sz == o.sz && text == o.text; }
+};
+
+struct ShapeKeyHash {
+  size_t operator()(const ShapeKey &k) const {
+    size_t h = std::hash<std::string>{}(k.text);
+    h ^= size_t(k.font) * 2654435761u + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= size_t(k.sz) * 2246822519u + 0x9e3779b9u + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct ShapedText {
+  ShapeKey key;
+  double width = 0;
+  double baseline = 0;
+  std::vector<GlyphRun> runs;
+  bool fallback = false;
+};
+
+struct ElideKey {
+  Fl_Font font;
+  int sz;
+  int elide;
+  int max_w;
+  std::string text;
+  bool operator==(const ElideKey &o) const {
+    return font == o.font && sz == o.sz && elide == o.elide && max_w == o.max_w && text == o.text;
+  }
+};
+
+struct ElideKeyHash {
+  size_t operator()(const ElideKey &k) const {
+    size_t h = std::hash<std::string>{}(k.text);
+    h ^= (size_t(k.font) << 16) ^ (size_t(k.sz) << 8) ^ size_t(k.elide) ^ (size_t(k.max_w) * 2654435761u);
+    return h;
+  }
+};
+
+// Shaping text (Pango and HarfBuzz) costs far more than painting its
+// glyphs, and a list draws the same strings frame after frame. This keeps
+// the glyphs of the last strings drawn, by font, size and text, unscaled
+// (cairo scales them as it paints); it is emptied when the fonts change.
+// Drawing from it gives the pixels fl_draw() gives; what it can't hold
+// (unknown glyphs, tabs, several lines) goes through fl_draw().
+struct TextCache {
+  static constexpr size_t kShapeLimit = 512;
+  static constexpr size_t kElideLimit = 256;
+
+  uint64_t gen = 0;
+  PangoLayout *layout = nullptr;
+  std::unordered_map<uint64_t, FontMetrics> fonts;
+
+  std::list<ShapedText> shapes;
+  std::unordered_map<ShapeKey, std::list<ShapedText>::iterator, ShapeKeyHash> shape_map;
+
+  std::list<std::pair<ElideKey, std::string>> elides;
+  std::unordered_map<ElideKey, std::list<std::pair<ElideKey, std::string>>::iterator, ElideKeyHash> elide_map;
+
+  ~TextCache() { clear(); }
+
+  void clear() {
+    shapes.clear();
+    shape_map.clear();
+    elides.clear();
+    elide_map.clear();
+    fonts.clear();
+    if (layout) {
+      g_object_unref(layout);
+      layout = nullptr;
+    }
+  }
+
+  bool sync() {
+    if (gen != g_font_gen || !layout) {
+      clear();
+      gen = g_font_gen;
+      // Like FLTK's: a context that knows nothing of the scale, or hinting
+      // and advances would differ from fl_draw() on HiDPI screens.
+      PangoContext *ctx = pango_font_map_create_context(pango_cairo_font_map_get_default());
+      if (!ctx)
+        return false;
+      layout = pango_layout_new(ctx);
+      g_object_unref(ctx);
+      if (!layout)
+        return false;
+    }
+    return true;
+  }
+
+  const FontMetrics *metrics(Fl_Font font, int sz) {
+    uint64_t fk = (uint64_t(uint32_t(font)) << 32) | uint32_t(sz);
+    auto it = fonts.find(fk);
+    if (it != fonts.end())
+      return &it->second;
+    fl_font(font, sz);
+    PangoFontDescription *pfd = fl_graphics_driver ? fl_graphics_driver->pango_font_description() : nullptr;
+    if (!pfd)
+      return nullptr;
+    FontMetrics fm;
+    fm.desc = pango_font_description_copy(pfd);
+    fm.height = fl_height();
+    fm.descent = fl_descent();
+    // The line height and descent as Fl_Cairo_Font_Descriptor reads them.
+    PangoFontset *set = pango_font_map_load_fontset(pango_cairo_font_map_get_default(),
+                                                    pango_layout_get_context(layout), fm.desc,
+                                                    pango_language_get_default());
+    if (!set)
+      return nullptr;
+    PangoFontMetrics *pm = pango_fontset_get_metrics(set);
+#if PANGO_VERSION_CHECK(1, 50, 6)
+    int line_height = pango_font_metrics_get_height(pm);
+#else
+    int line_height = int((pango_font_metrics_get_ascent(pm) + pango_font_metrics_get_descent(pm)) * 1.025 + 0.5);
+#endif
+    fm.rise = double(line_height - pango_font_metrics_get_descent(pm)) / double(PANGO_SCALE);
+    pango_font_metrics_unref(pm);
+    g_object_unref(set);
+    auto res = fonts.emplace(fk, std::move(fm));
+    return &res.first->second;
+  }
+
+  const ShapedText *shape(Fl_Font font, int sz, const std::string &s, const FontMetrics &fm) {
+    ShapeKey key{font, sz, s};
+    auto it = shape_map.find(key);
+    if (it != shape_map.end()) {
+      shapes.splice(shapes.begin(), shapes, it->second);
+      return &(*it->second);
+    }
+    ShapedText st;
+    st.key = key;
+    // FLTK reads bytes that are not UTF-8 as CP1252; leave those names to it.
+    if (!g_utf8_validate(s.data(), gssize(s.size()), nullptr)) {
+      fl_font(font, sz);
+      st.width = fl_width(s.c_str(), int(s.size()));
+      st.fallback = true;
+      return store(std::move(st));
+    }
+    pango_layout_set_font_description(layout, fm.desc);
+    pango_layout_set_text(layout, s.data(), int(s.size()));
+    PangoRectangle logical{};
+    pango_layout_get_extents(layout, nullptr, &logical);
+    st.width = double(logical.width) / double(PANGO_SCALE);
+    st.baseline = double(pango_layout_get_baseline(layout)) / double(PANGO_SCALE);
+
+    PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
+    if (!line || pango_layout_get_line_count(layout) != 1 || s.find('\n') != std::string::npos ||
+        s.find('\t') != std::string::npos) {
+      st.fallback = true;
+    } else {
+      double gx = 0.0;
+      for (GSList *node = line->runs; node; node = node->next) {
+        auto *gi = static_cast<PangoGlyphItem *>(node->data);
+        PangoFont *pf = gi && gi->item ? gi->item->analysis.font : nullptr;
+        if (!pf || !PANGO_IS_CAIRO_FONT(pf)) {
+          st.fallback = true;
+          break;
+        }
+        cairo_scaled_font_t *sf = pango_cairo_font_get_scaled_font(PANGO_CAIRO_FONT(pf));
+        if (!sf) {
+          st.fallback = true;
+          break;
+        }
+        double lift = 0; // runs in another script sit on a shifted baseline
+#if PANGO_VERSION_CHECK(1, 50, 0)
+        if (gi->start_x_offset || gi->end_x_offset) {
+          st.fallback = true;
+          break;
+        }
+        lift = double(gi->y_offset) / double(PANGO_SCALE);
+#endif
+        GlyphRun run;
+        run.sf = cairo_scaled_font_reference(sf);
+        const int ng = gi->glyphs->num_glyphs;
+        run.glyphs.reserve(size_t(ng));
+        for (int k = 0; k < ng; ++k) {
+          const PangoGlyphInfo &g = gi->glyphs->glyphs[k];
+          if (g.glyph == PANGO_GLYPH_EMPTY) {
+            gx += double(g.geometry.width) / double(PANGO_SCALE);
+            continue;
+          }
+          if (g.glyph & PANGO_GLYPH_UNKNOWN_FLAG) {
+            st.fallback = true;
+            break;
+          }
+          cairo_glyph_t cg;
+          cg.index = g.glyph;
+          cg.x = gx + double(g.geometry.x_offset) / double(PANGO_SCALE);
+          cg.y = double(g.geometry.y_offset) / double(PANGO_SCALE) - lift;
+          run.glyphs.push_back(cg);
+          gx += double(g.geometry.width) / double(PANGO_SCALE);
+        }
+        if (st.fallback)
+          break;
+        if (!run.glyphs.empty())
+          st.runs.push_back(std::move(run));
+      }
+      if (st.fallback)
+        st.runs.clear();
+    }
+
+    return store(std::move(st));
+  }
+
+  const ShapedText *store(ShapedText st) {
+    shapes.push_front(std::move(st));
+    shape_map[shapes.front().key] = shapes.begin();
+    while (shapes.size() > kShapeLimit) {
+      shape_map.erase(shapes.back().key);
+      shapes.pop_back();
+    }
+    return &shapes.front();
+  }
+
+  const std::string *find_elided(const ElideKey &ek) {
+    auto it = elide_map.find(ek);
+    if (it == elide_map.end())
+      return nullptr;
+    elides.splice(elides.begin(), elides, it->second);
+    return &it->second->second;
+  }
+
+  void put_elided(ElideKey ek, std::string val) {
+    elides.emplace_front(std::move(ek), std::move(val));
+    elide_map[elides.front().first] = elides.begin();
+    while (elides.size() > kElideLimit) {
+      elide_map.erase(elides.back().first);
+      elides.pop_back();
+    }
+  }
+};
+
+TextCache &text_cache() {
+  // Never destroyed: Pango and cairo may be gone by the time statics are.
+  static TextCache *c = new TextCache;
+  return *c;
+}
+
+} // namespace
+#endif
+
 double width(const std::string &s, Fl_Font font, int sz) {
+  if (s.empty())
+    return 0.0;
+#ifdef FO_TEXT_CAIRO
+  TextCache &tc = text_cache();
+  if (tc.sync())
+    if (const FontMetrics *fm = tc.metrics(font, sz))
+      return tc.shape(font, sz, s, *fm)->width;
+#endif
   fl_font(font, sz);
   return fl_width(s.c_str(), int(s.size()));
 }
@@ -262,22 +615,77 @@ void draw(const std::string &s, int x, int y, int w, int h, Rgb color, Fl_Font f
           Elide elide) {
   if (w <= 0 || s.empty())
     return;
+#ifdef FO_TEXT_CAIRO
+  if (cairo_t *cr = text_cr()) {
+    TextCache &tc = text_cache();
+    if (tc.sync()) {
+      if (const FontMetrics *fm = tc.metrics(font, sz)) {
+        const ShapedText *st = nullptr;
+        const std::string *draw_str = &s;
+        std::string elided_storage;
+        st = tc.shape(font, sz, s, *fm);
+        if (elide != Elide::None && st->width > double(w)) {
+          ElideKey ek{font, sz, int(elide), w, s};
+          if (const std::string *cached = tc.find_elided(ek)) {
+            draw_str = cached;
+          } else {
+            fl_font(font, sz);
+            Measure m = [](const char *p, int n) { return fl_width(p, n); };
+            elided_storage = elide == Elide::End ? elide_end(s, w, m) : elide_middle(s, w, m);
+            tc.put_elided(std::move(ek), elided_storage);
+            draw_str = &elided_storage;
+          }
+          st = tc.shape(font, sz, *draw_str, *fm);
+        }
+        if (st && !st->fallback) {
+          int tx = x;
+          if (align & FL_ALIGN_RIGHT)
+            tx = x + w - int(st->width + 0.5);
+          else if (!(align & FL_ALIGN_LEFT))
+            tx = x + (w - int(st->width + 0.5)) / 2;
+          int base = y + (h + fm->height) / 2 - fm->descent;
+          double dy = double(base) - fm->rise + st->baseline - 0.5;
+          fl_font(font, sz); // callers may measure with it afterwards
+          fl_color(color.fl());
+          cairo_save(cr);
+          cairo_translate(cr, double(tx) - 0.5, dy);
+          for (const GlyphRun &r : st->runs) {
+            cairo_set_scaled_font(cr, r.sf);
+            cairo_show_glyphs(cr, r.glyphs.data(), int(r.glyphs.size()));
+          }
+          cairo_restore(cr);
+          return;
+        }
+      }
+    }
+  }
+#endif
   fl_font(font, sz);
-  std::string t = s;
-  Measure m = [](const char *p, int n) { return fl_width(p, n); };
-  if (elide == Elide::End)
-    t = elide_end(s, w, m);
-  else if (elide == Elide::Middle)
-    t = elide_middle(s, w, m);
-  double tw = fl_width(t.c_str(), int(t.size()));
+  const std::string *tp = &s;
+  std::string elided;
+  double tw = -1.0;
+  if (elide != Elide::None) {
+    double sw = fl_width(s.c_str(), int(s.size()));
+    if (sw <= double(w)) {
+      tw = sw;
+    } else {
+      Measure m = [](const char *p, int n) { return fl_width(p, n); };
+      elided = elide == Elide::End ? elide_end(s, w, m) : elide_middle(s, w, m);
+      tp = &elided;
+    }
+  }
   int tx = x;
-  if (align & FL_ALIGN_RIGHT)
-    tx = x + w - int(tw + 0.5);
-  else if (!(align & FL_ALIGN_LEFT))
-    tx = x + (w - int(tw + 0.5)) / 2;
+  if (!(align & FL_ALIGN_LEFT)) {
+    if (tw < 0.0)
+      tw = fl_width(tp->c_str(), int(tp->size()));
+    if (align & FL_ALIGN_RIGHT)
+      tx = x + w - int(tw + 0.5);
+    else
+      tx = x + (w - int(tw + 0.5)) / 2;
+  }
   int base = y + (h + fl_height()) / 2 - fl_descent();
   fl_color(color.fl());
-  fl_draw(t.c_str(), int(t.size()), tx, base);
+  fl_draw(tp->c_str(), int(tp->size()), tx, base);
 }
 
 int width_spaced(const std::string &s, double spacing, Fl_Font font, int sz) {

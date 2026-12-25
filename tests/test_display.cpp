@@ -16,16 +16,20 @@
 #include "fltk-omarchy/menu.h"
 #include "fltk-omarchy/scroll.h"
 #include "fltk-omarchy/shell.h"
+#include "fltk-omarchy/text.h"
 #include "fltk-omarchy/theme.h"
 #include "fltk-omarchy/widgets.h"
 #include "fltk-omarchy/window.h"
 
 #include <FL/Fl.H>
+#include <FL/Fl_Image_Surface.H>
 #include <FL/Fl_Input.H>
 #include <FL/Fl_Window.H>
 #include <FL/fl_draw.H>
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 using namespace fo;
 
@@ -792,4 +796,106 @@ TEST(display_cancelled_frame_calls_do_not_run) {
   fo_test::settle(0.1);
   CHECK_EQ(ran_a, 1);
   CHECK_EQ(ran_b, 0);
+}
+
+namespace {
+
+const char *const kTextSamples[] = {"photo 1.webp", "Ñandú – informe final.pdf", "fi ffl => != café", "العربية שלום.txt",
+                                    "日本語 🎉.png", "mixed العربية 中文 ไทย हिन्दी end", "e\xCC\x81 combining a\xCC\x8A", "tab\there", "bad \xE9\xFF bytes.txt",
+                                    "a rather long file name that must be cut somewhere.tar.gz"};
+constexpr int kSampleH = 24;
+
+// What text::draw() must look like: the same string through fl_draw().
+void reference_text(const std::string &s, int x, int y, int w, int h, Rgb color, Fl_Font font, int sz) {
+  const std::string cut = text::elide_end(s, w, text::fltk_measure(font, sz));
+  fl_font(font, sz);
+  fl_color(color.fl());
+  fl_draw(cut.c_str(), int(cut.size()), x, y + (h + fl_height()) / 2 - fl_descent());
+}
+
+void draw_samples(bool reference, int w) {
+  int y = 0;
+  for (const char *s : kTextSamples)
+    for (int sz : {11, 13}) {
+      if (reference)
+        reference_text(s, 5, y, w, kSampleH, theme().foreground(), text::REGULAR, sz);
+      else
+        text::draw(s, 5, y, w, kSampleH, theme().foreground(), text::REGULAR, sz);
+      y += kSampleH;
+    }
+}
+
+constexpr int kSamplesH = kSampleH * 2 * int(sizeof kTextSamples / sizeof *kTextSamples);
+
+std::vector<uchar> surface_samples(bool reference) {
+  Fl_Image_Surface surface(260, kSamplesH);
+  Fl_Surface_Device::push_current(&surface);
+  paint::fill(0, 0, 260, kSamplesH, theme().background());
+  draw_samples(reference, 250);
+  Fl_RGB_Image *img = surface.image();
+  Fl_Surface_Device::pop_current();
+  std::vector<uchar> out;
+  if (img)
+    out.assign(img->array, img->array + size_t(img->ld() ? img->ld() : img->w() * img->d()) * size_t(img->h()));
+  delete img;
+  return out;
+}
+
+} // namespace
+
+// Text drawn from the glyph cache is, to the pixel, the text fl_draw() puts
+// on screen: at every scale, from the first drawing and from the cache.
+TEST(display_cached_text_matches_fl_draw) {
+  if (!fo_test::have_display())
+    return;
+  struct Canvas : Fl_Widget {
+    bool reference = false;
+    std::vector<uchar> shot;
+    Canvas() : Fl_Widget(0, 0, 260, kSamplesH) {}
+    void draw() override {
+      paint::fill(0, 0, 260, kSamplesH, theme().background());
+      draw_samples(reference, 250);
+    }
+  };
+  Window win(260, kSamplesH);
+  auto *c = new Canvas();
+  win.end();
+  fo_test::show(&win);
+  auto capture = [&](bool reference) {
+    c->reference = reference;
+    win.redraw();
+    fo_test::settle();
+    Fl_RGB_Image *img = fl_capture_window(&win, 0, 0, 260, kSamplesH);
+    std::vector<uchar> out;
+    if (img)
+      out.assign(img->array, img->array + size_t(img->ld() ? img->ld() : img->w() * img->d()) * size_t(img->h()));
+    delete img;
+    return out;
+  };
+  const float before = Fl::screen_scale(0);
+  for (float scale : {1.0f, 1.5f, 2.0f}) {
+    Fl::screen_scale(0, scale);
+    fo_test::settle();
+    const std::vector<uchar> want = capture(true);
+    CHECK(!want.empty());
+    CHECK(std::count(want.begin(), want.end(), want[0]) < std::ptrdiff_t(want.size())); // not blank
+    CHECK(capture(false) == want);
+    CHECK(capture(false) == want);
+  }
+  Fl::screen_scale(0, before);
+  fo_test::settle();
+  // A drag image is another surface: the text must land there.
+  CHECK(surface_samples(false) == surface_samples(true));
+}
+
+TEST(display_text_width_matches_fl_width) {
+  if (!fo_test::have_display())
+    return;
+  // No window is being drawn: measuring can't depend on one.
+  for (const char *s : kTextSamples)
+    for (int sz : {11, 13}) {
+      const double want = text::fltk_measure(text::REGULAR, sz)(s, int(std::strlen(s)));
+      CHECK(text::width(s, text::REGULAR, sz) == want);
+      CHECK(text::width(s, text::REGULAR, sz) == want);
+    }
 }

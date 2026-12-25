@@ -173,6 +173,9 @@ private:
   void move_cursor(int to, bool extend, bool keep = false);
   void apply_band();
   void changed();
+  /// redraw(), or the next frame when this one is already painted: input
+  /// arrives faster than the monitor shows it.
+  void request_redraw();
   void type_char(const char *text);
   bool key(int k);
   Layout layout_ = Layout::List;
@@ -187,6 +190,7 @@ private:
   Scroller scroller_;
   ScrollBar bar_;
   double pos_ = 0;
+  double last_draw_ms_ = -1e9;
   Anim<RectF> ring_;
   Anim<double> hover_in_, hover_out_;
   // Rubber band (content coordinates).
