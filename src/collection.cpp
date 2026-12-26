@@ -684,6 +684,8 @@ int Collection::handle(int event) {
     if (Fl::event_dy() == 0)
       return 0;
     double d = Fl::event_dy() * (layout_ == Layout::List ? 3.0 * row_h_ : layout_ == Layout::Bands ? 114.0 : tile_h_ * 0.5);
+    if (wheel_)
+      d = wheel_(d);
     if (scroller_.passes(d, max))
       return 1;
     scroller_.wheel(d, max);

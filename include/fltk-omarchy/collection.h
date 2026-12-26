@@ -121,6 +121,8 @@ public:
 
   // --- Scrolling ---
   double scroll_offset() const { return pos_; }
+  /// The offset the view is gliding to (scroll_offset() at rest).
+  double target_offset() const { return scroller_.target(); }
   void scroll_to(double offset, bool animate = true);
 
   // --- Callbacks ---
@@ -131,6 +133,10 @@ public:
   void on_drag_start(std::function<void()> fn) { drag_ = std::move(fn); }
   /// First look at every key press; return true to consume it.
   void on_key(std::function<bool(int key)> fn) { key_ = std::move(fn); }
+  /// First look at every wheel step, in pixels (positive = down); returns
+  /// what is left for the collection to scroll. For rows over it that move
+  /// away with the content.
+  void on_wheel(std::function<double(double delta)> fn) { wheel_ = std::move(fn); }
   /// Type-ahead: return the index to jump to for `prefix` searching from
   /// `from`, or -1. Default: first item_text() starting with it
   /// (case-insensitive), wrapping around.
@@ -203,6 +209,7 @@ private:
   std::function<void()> selchange_, drag_;
   std::function<void(int, int, int)> context_;
   std::function<bool(int)> key_;
+  std::function<double(double)> wheel_;
   std::function<int(const std::string &, int)> typeahead_;
   std::function<bool(int)> accepts_;
   std::function<void(int, const std::string &)> drop_;

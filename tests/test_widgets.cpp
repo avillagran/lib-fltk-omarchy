@@ -38,6 +38,30 @@ void key(Fl_Widget *w, int k, int state = 0, const char *text = "") {
 
 } // namespace
 
+TEST(collection_wheel_can_be_shared) {
+  anim::set_enabled(0);
+  Names c(400, 200);
+  c.reload(true);
+  double seen = 0, keep = 0;
+  c.on_wheel([&](double d) { seen = d; return d - keep; });
+  auto wheel = [&](int dy) {
+    Fl::e_dy = dy;
+    int used = c.handle(FL_MOUSEWHEEL);
+    Fl::e_dy = 0;
+    return used;
+  };
+  CHECK_EQ(wheel(1), 1);
+  CHECK_NEAR(seen, 96, 0.01);
+  CHECK_NEAR(c.target_offset(), 96, 0.01);
+  keep = -36; // a row over the list takes 36 px on the way up
+  CHECK_EQ(wheel(-1), 1);
+  CHECK_NEAR(c.target_offset(), 36, 0.01);
+  keep = 96; // all of it
+  CHECK_EQ(wheel(1), 1);
+  CHECK_NEAR(c.target_offset(), 36, 0.01);
+  anim::set_enabled(-1);
+}
+
 TEST(collection_list_geometry_and_keys) {
   Names c(400, 200);
   c.reload(true);
